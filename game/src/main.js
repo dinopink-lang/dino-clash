@@ -1,12 +1,9 @@
-// main.js — Dino Clash game loop and screens.
-// Screens: select → fight (best of 3, 60s rounds) → match end.
-// URL params (for testing and screenshots): ?p1=meni&p2=rex&timer=60&hp=100
-// &meter=0&attract=1 — attract mode plays itself, P1 vs P2 AI.
+// main.js — Dino Clash: the match itself.
+// Screens (pick your dino, then fight), rounds, the clock, the CPU rival,
+// hitstop and K.O. slow motion. The fighting simulation lives in fight.js;
+// the drawing lives in render.js. This file only decides what happens next.
 
 import { CHARACTERS, characterById } from './characters.js';
-import { input, installInput, P1_KEYS, P2_KEYS } from './input.js';
-import { sfx, unlockAudio, music } from './audio.js';
-import { drawStage } from './stage.js';
 import {
   GROUND_Y,
   createFighter,
@@ -14,389 +11,386 @@ import {
   updateProjectiles,
   updateParticles,
 } from './fight.js';
-import {
-  drawDino,
-  drawHUD,
-  drawParticles,
-  drawProjectiles,
-  drawBanner,
-  drawSelect,
-  drawMatchEnd,
-} from './render.js';
+import { input, installInput, P1_KEYS, P2_KEYS } from './input.js';
+import { unlockAudio, sfx, music } from './audio.js';
+import { paint, pickCard } from './render.js';
 
-const W = 1280;
-const H = 720;
-const canvas = document.getElementById('game');
-const ctx = canvas.getContext('2d');
-installInput(canvas);
+const VIEW_W = 1280;
+const VIEW_H = 720;
+const P1_HOME = 380;
+const P2_HOME = 900;
+const ROUND_SECONDS = 60;
+const INTRO_SECONDS = 1.1;
+const BETWEEN_SECONDS = 2.2;
+const SLOW_SECONDS = 0.8;
+const WIN_ROUNDS = 2;
+const SLOW_FACTOR = 0.3;
 
-const params = new URLSearchParams(location.search);
-const attract = params.get('attract') === '1';
-const cpuParam = params.get('cpu') === '1'; // ?cpu=1: P2 is CPU, skip select
-const startHp = Number(params.get('hp') || '0') || 0;
-const startMeter = Number(params.get('meter') || '0') || 0;
-const startTimer = Number(params.get('timer') || '0') || 60;
+// A keys object with nothing pressed, copied fresh whenever a fighter
+// needs one (so no two fighters ever share the same object).
+const EMPTY_KEYS = {
+  left: false,
+  right: false,
+  jump: false,
+  block: false,
+  claw: false,
+  tail: false,
+  special: false,
+};
 
-// All keys off: used while a round is ending and nobody should move.
-const NO_KEYS = { left: false, right: false, jump: false, block: false, claw: false, tail: false, special: false };
+function freshKeys() {
+  return { ...EMPTY_KEYS };
+}
 
-const G = {
-  screen: 'select',
-  mouse: input.mouse,
-  select: { p1: null, p2: null, p1Cursor: 0, p2Cursor: 3, cpuP2: false },
-  cpuP2: false, // this match: P2 is driven by the AI (aiKeys)
+// The whole match in one object. It is also what the page exposes as
+// window.__dino, so tests and the console can watch the fight live.
+const match = {
+  screen: 'select', // select | fight
+  phase: 'intro', // intro | fight | roundEnd | over (only while screen is fight)
+  round: 1,
+  timer: ROUND_SECONDS,
+  timeLeft: ROUND_SECONDS,
   p1: null,
   p2: null,
-  round: 1,
-  timer: startTimer,
   particles: [],
   projectiles: [],
   hitstop: 0,
   shake: 0,
-  banner: null,
+  banner: '',
   bannerT: 0,
-  phase: 'intro', // intro | fight | roundEnd | matchEnd
-  phaseT: 0,
-  roundWinner: null,
-  matchWinner: null,
-  time: 0,
-  timeScale: 1, // slow-mo after a K.O. (1 = normal speed)
-  slowmoT: 0,
-  musicMuted: false,
-  musicPlaying: false,
-  ai: { p1: { t: 0, move: null }, p2: { t: 0, move: null } },
+  introT: 0,
+  betweenT: 0,
+  slowT: 0,
+  timeScale: 1,
+  cpu: false,
+  winner: null,
+  elapsed: 0,
+  sel: { p1: 0, p2: 1, p1Lock: false, p2Lock: false },
 };
 
-function startMatch() {
-  const c1 = CHARACTERS[G.select.p1];
-  const c2 = CHARACTERS[G.select.p2];
-  G.p1 = createFighter(c1, 380, 1);
-  G.p2 = createFighter(c2, 900, -1);
-  unlockAudio();
+window.__dino = match;
+
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+installInput(canvas);
+
+window.addEventListener('keydown', () => unlockAudio());
+window.addEventListener('mousedown', () => unlockAudio());
+
+function readParams() {
+  const q = new URLSearchParams(window.location.search);
+  const p1 = q.get('p1');
+  const p2 = q.get('p2');
+  const timer = Number(q.get('timer') || ROUND_SECONDS);
+  const cpu = q.get('cpu') === '1';
+  return { p1, p2, timer: timer > 0 ? timer : ROUND_SECONDS, cpu };
+}
+
+// ---- starting and resetting ----
+
+function startMatch(p1id, p2id, useCpu) {
+  match.cpu = useCpu;
+  match.p1 = createFighter(characterById(p1id), P1_HOME, 1);
+  match.p2 = createFighter(characterById(p2id), P2_HOME, -1);
+  match.round = 1;
+  match.timeLeft = match.timer;
+  match.particles = [];
+  match.projectiles = [];
+  match.hitstop = 0;
+  match.shake = 0;
+  match.slowT = 0;
+  match.winner = null;
+  match.screen = 'fight';
+  match.phase = 'intro';
+  match.introT = 0;
+  match.banner = 'ROUND 1';
+  match.bannerT = 0;
   music.start();
-  G.musicMuted = music.muted;
-  G.musicPlaying = music.playing;
-  if (startHp > 0) {
-    G.p1.hp = Math.min(startHp, G.p1.maxHp);
-    G.p2.hp = Math.min(startHp, G.p2.maxHp);
-  }
-  G.p1.meter = startMeter;
-  G.p2.meter = startMeter;
-  G.p1.wins = 0;
-  G.p2.wins = 0;
-  G.cpuP2 = G.select.cpuP2;
-  G.round = 1;
-  G.screen = 'fight';
-  startRound();
-}
-
-// Put one fighter back on its mark, full health, ready to fight.
-function resetFighterForRound(f, x) {
-  f.x = x;
-  f.y = GROUND_Y;
-  f.vx = 0;
-  f.vy = 0;
-  f.hp = f.maxHp;
-  if (startHp > 0) f.hp = Math.min(startHp, f.maxHp);
-  f.state = 'idle';
-  f.stateT = 0;
-  f.attack = null;
-}
-
-function startRound() {
-  resetFighterForRound(G.p1, 380);
-  resetFighterForRound(G.p2, 900);
-  G.timeScale = 1;
-  G.slowmoT = 0;
-  G.timer = startTimer;
-  G.particles = [];
-  G.projectiles = [];
-  G.phase = 'intro';
-  G.phaseT = 0;
-  G.banner = 'ROUND ' + G.round;
-  G.roundWinner = null;
   sfx.round();
 }
 
-function endRound(winner, loser, byTimeout) {
-  G.phase = 'roundEnd';
-  G.phaseT = 0;
-  G.roundWinner = winner;
-  winner.wins += 1;
-  G.banner = byTimeout ? 'TIME UP!' : 'K.O.!';
-  sfx.ko();
-  // Winner's victory pose: a little hop with the arm raised (drawn by
-  // drawDino for state 'win'), played in brief slow motion. The round
-  // clock (phaseT, 2.2 s) keeps running on real time, so the round
-  // always advances on schedule.
-  winner.state = 'win';
-  winner.stateT = 0;
-  winner.attack = null;
-  winner.specialFx = null;
-  winner.dashVx = 0;
-  winner.vx = 0;
-  winner.vy = -380;
-  winner.onGround = false;
-  winner.facing = loser.x >= winner.x ? 1 : -1;
-  G.timeScale = 0.3;
-  G.slowmoT = 0.8;
-  if (winner.wins >= 2) {
-    G.matchWinner = winner;
-    G.phase = 'matchEnd';
-    G.screen = 'match';
+// Put the same two fighters back on their marks for the next round.
+// The fighter objects are reused (never replaced) so anything holding a
+// reference to them — the page's window.__dino included — keeps working.
+function setupRound() {
+  const marks = [
+    [match.p1, P1_HOME, 1],
+    [match.p2, P2_HOME, -1],
+  ];
+  for (const [f, home, face] of marks) {
+    f.x = home;
+    f.y = GROUND_Y;
+    f.vx = 0;
+    f.vy = 0;
+    f.facing = face;
+    f.hp = f.maxHp;
+    f.meter = 0;
+    f.state = 'idle';
+    f.stateT = 0;
+    f.attack = null;
+    f.attackHit = false;
+    f.blocking = false;
+    f.onGround = true;
+    f.flash = 0;
+    f.dashVx = 0;
+    f.specialFx = null;
+    f.walkPhase = 0;
   }
+  match.particles = [];
+  match.projectiles = [];
+  match.timeLeft = match.timer;
+  match.hitstop = 0;
+  match.shake = 0;
+  match.slowT = 0;
+  match.phase = 'intro';
+  match.introT = 0;
+  match.banner = 'ROUND ' + match.round;
+  match.bannerT = 0;
+  sfx.round();
 }
 
-function readKeys(which) {
-  const k = which === 1 ? P1_KEYS : P2_KEYS;
-  return {
-    left: input.isDown(k.left),
-    right: input.isDown(k.right),
-    jump: input.justPressed(k.jump),
-    block: input.isDown(k.block),
-    claw: input.justPressed(k.claw),
-    tail: input.justPressed(k.tail),
-    special: input.justPressed(k.special),
-  };
+// A round is over. winner is the fighter who takes it, or null for a draw.
+function finishRound(winner, reason) {
+  match.phase = 'roundEnd';
+  match.betweenT = 0;
+  match.banner = reason === 'time' ? 'TIME UP!' : 'K.O.!';
+  match.bannerT = 0;
+  if (winner) {
+    winner.wins += 1;
+    winner.state = 'win';
+    winner.stateT = 0;
+    if (winner.wins >= WIN_ROUNDS) match.winner = winner;
+    sfx.ko();
+    match.slowT = SLOW_SECONDS;
+  }
+  match.lastDraw = winner === null;
 }
 
-// Simple attract-mode brain: walk to the foe, strike in range, block sometimes.
-function aiKeys(f, foe, slot, dt) {
-  const brain = G.ai[slot];
-  brain.t -= dt;
-  const dist = Math.abs(foe.x - f.x);
-  const out = { ...NO_KEYS };
-  if (brain.t <= 0) {
-    brain.t = 0.25 + Math.random() * 0.35;
-    const r = Math.random();
-    if (f.meter >= 100 && dist < 320 && r < 0.5) brain.move = 'special';
-    else if (dist < 95 && r < 0.45) brain.move = 'claw';
-    else if (dist < 150 && r < 0.6) brain.move = 'tail';
-    else if (r < 0.12) brain.move = 'jump';
-    else if (r < 0.2) brain.move = 'block';
-    else brain.move = 'chase';
-  }
-  const toward = foe.x > f.x ? 'right' : 'left';
-  if (brain.move === 'chase' || dist > 150) out[toward] = true;
-  if (brain.move === 'claw') out.claw = true;
-  if (brain.move === 'tail') out.tail = true;
-  if (brain.move === 'special') out.special = true;
-  if (brain.move === 'jump') {
-    out.jump = true;
-    out[toward] = true;
-  }
-  if (brain.move === 'block') out.block = true;
-  return out;
+// ---- controls ----
+
+// Turn a control map (P1_KEYS / P2_KEYS) into this frame's keys object:
+// movement and block are held, the rest fire once per press.
+function keysFromInput(map) {
+  const k = freshKeys();
+  k.left = input.isDown(map.left);
+  k.right = input.isDown(map.right);
+  k.block = input.isDown(map.block);
+  k.jump = input.justPressed(map.jump);
+  k.claw = input.justPressed(map.claw);
+  k.tail = input.justPressed(map.tail);
+  k.special = input.justPressed(map.special);
+  return k;
 }
 
-function updateSelect() {
-  const s = G.select;
-  if (input.justPressed(P1_KEYS.left)) { s.p1Cursor = (s.p1Cursor + 3) % 4; sfx.select(); }
-  if (input.justPressed(P1_KEYS.right)) { s.p1Cursor = (s.p1Cursor + 1) % 4; sfx.select(); }
-  if (input.justPressed(P2_KEYS.left)) { s.p2Cursor = (s.p2Cursor + 3) % 4; sfx.select(); }
-  if (input.justPressed(P2_KEYS.right)) { s.p2Cursor = (s.p2Cursor + 1) % 4; sfx.select(); }
-  if (input.justPressed(P1_KEYS.claw) && s.p1 === null) { s.p1 = s.p1Cursor; sfx.lock(); }
-  if (input.justPressed(P2_KEYS.claw) && s.p2 === null) { s.p2 = s.p2Cursor; sfx.lock(); }
-  // C: P2 becomes the CPU (press again for a human P2). Only before P2 locks in.
-  if (input.justPressed('KeyC') && s.p2 === null) {
-    s.cpuP2 = !s.cpuP2;
-    sfx.select();
+// The CPU rival: walk up to the foe, hit when close, block when the foe
+// winds up, and spend a full meter on its special.
+function cpuKeys(me, foe) {
+  const k = freshKeys();
+  const gap = foe.x - me.x;
+  const dist = Math.abs(gap);
+  const roll = Math.random();
+  if (dist > 150) {
+    if (gap > 0) k.right = true;
+    else k.left = true;
+    if (roll < 0.03) k.jump = true;
+  } else if (dist > 105) {
+    if (gap > 0) k.right = true;
+    else k.left = true;
+    if (roll < 0.25) k.tail = true;
+  } else if (foe.state === 'attack' || foe.state === 'special') {
+    if (roll < 0.45) k.block = true;
+    else if (roll < 0.7) k.claw = true;
+  } else if (me.meter >= 100 && roll < 0.55) {
+    k.special = true;
+  } else if (roll < 0.5) {
+    k.claw = true;
+  } else if (roll < 0.65) {
+    k.tail = true;
+  } else if (roll < 0.72) {
+    k.block = true;
   }
-  // Mouse: click a card — first click locks P1, second locks P2.
+  return k;
+}
+
+// ---- the select screen ----
+
+function selectStep() {
+  const sel = match.sel;
+  const n = CHARACTERS.length;
+
+  // Player 1 moves with A/D and locks with F.
+  if (!sel.p1Lock) {
+    if (input.justPressed('KeyA')) sel.p1 = (sel.p1 + n - 1) % n;
+    if (input.justPressed('KeyD')) sel.p1 = (sel.p1 + 1) % n;
+    if (input.justPressed('KeyF')) {
+      sel.p1Lock = true;
+      sfx.lock();
+    }
+  }
+  // Player 2 moves with the arrows and locks with comma.
+  if (!sel.p2Lock) {
+    if (input.justPressed('ArrowLeft')) sel.p2 = (sel.p2 + n - 1) % n;
+    if (input.justPressed('ArrowRight')) sel.p2 = (sel.p2 + 1) % n;
+    if (input.justPressed('Comma')) {
+      sel.p2Lock = true;
+      sfx.lock();
+    }
+  }
+  // C hands player 2 to the CPU, which picks a random dino.
+  if (input.justPressed('KeyC') && !match.cpu) {
+    match.cpu = true;
+    sel.p2 = Math.floor(Math.random() * n);
+    sel.p2Lock = true;
+    sfx.lock();
+  }
+  // Clicking a card locks it: first click is player 1, second is player 2.
   if (input.mouse.clicked) {
-    const cardW = 250;
-    const gap = 28;
-    const totalW = cardW * 4 + gap * 3;
-    const x0 = (W - totalW) / 2;
-    const y0 = 190;
-    for (let i = 0; i < 4; i++) {
-      const cx = x0 + i * (cardW + gap);
-      if (input.mouse.clickX >= cx && input.mouse.clickX <= cx + cardW && input.mouse.clickY >= y0 && input.mouse.clickY <= y0 + 330) {
-        if (s.p1 === null) { s.p1 = i; sfx.lock(); }
-        else if (s.p2 === null && i !== s.p1) { s.p2 = i; sfx.lock(); }
+    const hit = pickCard(input.mouse.clickX, input.mouse.clickY);
+    if (hit >= 0) {
+      if (!sel.p1Lock) {
+        sel.p1 = hit;
+        sel.p1Lock = true;
+        sfx.lock();
+      } else if (!sel.p2Lock && !match.cpu) {
+        sel.p2 = hit;
+        sel.p2Lock = true;
+        sfx.lock();
       }
     }
   }
-  if (s.p1 !== null && s.p2 !== null && input.justPressed('Enter')) {
-    unlockAudio();
-    startMatch();
-  }
-  // CPU mode: P1 locked is enough — ENTER auto-locks P2's cursor pick.
-  if (s.cpuP2 && s.p1 !== null && s.p2 === null && input.justPressed('Enter')) {
-    s.p2 = s.p2Cursor;
-    sfx.lock();
-    unlockAudio();
-    startMatch();
-  }
-  if (attract && s.p1 === null && s.p2 === null) {
-    // Attract mode picks two different dinos by itself.
-    s.p1 = Math.floor(Math.random() * 4);
-    let p2 = Math.floor(Math.random() * 4);
-    if (p2 === s.p1) p2 = (p2 + 1) % 4;
-    s.p2 = p2;
-    setTimeout(() => {}, 0);
-    startMatch();
+  if (sel.p1Lock && sel.p2Lock) {
+    startMatch(CHARACTERS[sel.p1].id, CHARACTERS[sel.p2].id, match.cpu);
   }
 }
 
-function updateFight(dt) {
-  G.phaseT += dt;
-  if (G.phase === 'intro') {
-    if (G.phaseT >= 1.1) {
-      G.phase = 'fight';
-      G.phaseT = 0;
-      G.banner = 'FIGHT!';
-      G.bannerT = 0;
-    }
-    return;
-  }
-  if (G.phase === 'roundEnd') {
-    // Slow-mo counts down on real time; only the fighters move slowly.
-    if (G.slowmoT > 0) {
-      G.slowmoT -= dt;
-      if (G.slowmoT <= 0) G.timeScale = 1;
-    }
-    const sdt = dt * G.timeScale;
-    if (G.roundWinner) {
-      const loser = G.roundWinner === G.p1 ? G.p2 : G.p1;
-      updateFighter(G.roundWinner, loser, NO_KEYS, sdt, G);
-      updateFighter(loser, G.roundWinner, NO_KEYS, sdt, G);
-    }
-    if (G.phaseT >= 2.2) {
-      if (G.matchWinner) return;
-      G.round += 1;
-      startRound();
-    }
-    return;
-  }
-  // Active fight.
-  G.timer -= dt;
-  const k1 = attract ? aiKeys(G.p1, G.p2, 'p1', dt) : readKeys(1);
-  const k2 = (attract || G.cpuP2) ? aiKeys(G.p2, G.p1, 'p2', dt) : readKeys(2);
-  updateFighter(G.p1, G.p2, k1, dt, G);
-  updateFighter(G.p2, G.p1, k2, dt, G);
-  updateProjectiles(G, dt);
+// ---- the fight ----
 
-  if (G.p1.hp <= 0 && G.p2.hp <= 0) {
-    // Double KO: the round replays.
-    G.roundWinner = null;
-    G.phase = 'roundEnd';
-    G.phaseT = 0;
-    G.banner = 'DOUBLE K.O.!';
-    sfx.ko();
-  } else if (G.p1.hp <= 0) {
-    endRound(G.p2, G.p1, false);
-  } else if (G.p2.hp <= 0) {
-    endRound(G.p1, G.p2, false);
-  } else if (G.timer <= 0) {
-    G.timer = 0;
-    if (G.p1.hp === G.p2.hp) {
-      G.phase = 'roundEnd';
-      G.phaseT = 0;
-      G.banner = 'DRAW!';
-      sfx.ko();
-    } else if (G.p1.hp > G.p2.hp) {
-      endRound(G.p1, G.p2, true);
+function fightStep(realDt, scaledDt) {
+  if (match.phase === 'intro') {
+    match.introT += realDt;
+    match.banner = match.introT < 0.7 ? 'ROUND ' + match.round : 'FIGHT!';
+    if (match.introT >= INTRO_SECONDS) {
+      match.phase = 'fight';
+      match.banner = '';
+    }
+    return;
+  }
+
+  if (match.phase === 'fight') {
+    match.timeLeft -= realDt;
+    if (match.timeLeft <= 0) {
+      match.timeLeft = 0;
+      const winner =
+        match.p1.hp === match.p2.hp
+          ? null
+          : match.p1.hp > match.p2.hp
+            ? match.p1
+            : match.p2;
+      finishRound(winner, 'time');
+      return;
+    }
+    if (match.hitstop > 0) {
+      match.hitstop -= realDt;
     } else {
-      endRound(G.p2, G.p1, true);
+      const k1 = keysFromInput(P1_KEYS);
+      const k2 = match.cpu
+        ? cpuKeys(match.p2, match.p1)
+        : keysFromInput(P2_KEYS);
+      updateFighter(match.p1, match.p2, k1, scaledDt, match);
+      updateFighter(match.p2, match.p1, k2, scaledDt, match);
+      updateProjectiles(match, scaledDt);
     }
+    updateParticles(match, scaledDt);
+    if (match.p1.hp <= 0 || match.p2.hp <= 0) {
+      const winner =
+        match.p1.hp > 0
+          ? match.p1
+          : match.p2.hp > 0
+            ? match.p2
+            : null;
+      finishRound(winner, 'ko');
+    }
+    return;
+  }
+
+  if (match.phase === 'roundEnd') {
+    updateParticles(match, scaledDt);
+    match.betweenT += realDt;
+    if (match.betweenT >= BETWEEN_SECONDS) {
+      if (match.winner) {
+        match.phase = 'over';
+        match.banner = match.winner.char.name + ' WINS!';
+        match.bannerT = 0;
+      } else if (match.lastDraw) {
+        setupRound();
+      } else {
+        match.round += 1;
+        setupRound();
+      }
+    }
+    return;
+  }
+
+  // phase 'over': any fight key or click goes back to the select screen.
+  if (
+    input.justPressed('KeyF') ||
+    input.justPressed('Enter') ||
+    input.mouse.clicked
+  ) {
+    match.screen = 'select';
+    match.phase = 'intro';
+    match.banner = '';
+    match.cpu = false;
+    match.winner = null;
+    match.sel = { p1: 0, p2: 1, p1Lock: false, p2Lock: false };
+    music.stop();
   }
 }
 
-function update(dt) {
-  G.time += dt;
-  // M: toggle background music on/off (works on every screen).
-  if (input.justPressed('KeyM')) {
-    G.musicMuted = music.toggleMute();
-    G.musicPlaying = music.playing;
-  }
-  if (G.hitstop > 0) {
-    G.hitstop -= dt;
-    return; // Frozen frames: the hit lands harder.
-  }
-  if (G.shake > 0) G.shake = Math.max(0, G.shake - dt * 30);
-  if (G.bannerT !== null) G.bannerT += dt;
+// ---- the frame loop ----
 
-  if (G.screen === 'select') updateSelect();
-  else if (G.screen === 'fight') updateFight(dt);
-  else if (G.screen === 'match') {
-    if (input.justPressed('Enter')) {
-      G.p1.wins = 0;
-      G.p2.wins = 0;
-      G.round = 1;
-      G.screen = 'fight';
-      startRound();
-    }
-    if (input.justPressed('Escape')) {
-      music.stop();
-      G.musicPlaying = false;
-      G.cpuP2 = false;
-      G.screen = 'select';
-      G.select = { p1: null, p2: null, p1Cursor: 0, p2Cursor: 3, cpuP2: false };
-      G.matchWinner = null;
-    }
+let lastNow = performance.now();
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  const realDt = Math.min((now - lastNow) / 1000, 1 / 30);
+  lastNow = now;
+  match.elapsed += realDt;
+  match.bannerT += realDt;
+
+  if (match.slowT > 0) {
+    match.slowT -= realDt;
+    match.timeScale = SLOW_FACTOR;
+  } else {
+    match.timeScale = 1;
   }
-  updateParticles(G, dt);
+  const scaledDt = realDt * match.timeScale;
+
+  if (input.justPressed('KeyM')) {
+    music.toggleMute();
+  }
+  if (match.shake > 0) {
+    match.shake = Math.max(0, match.shake - realDt * 26);
+  }
+
+  if (match.screen === 'select') {
+    selectStep();
+  } else {
+    fightStep(realDt, scaledDt);
+  }
+
+  paint(ctx, match);
   input.endFrame();
 }
 
-function render() {
-  ctx.save();
-  if (G.shake > 0) {
-    ctx.translate((Math.random() - 0.5) * G.shake, (Math.random() - 0.5) * G.shake);
-  }
-  drawStage(ctx, W, H, G.time);
-  if (G.screen === 'select') {
-    drawSelect(ctx, G, W, H, G.time);
-  } else {
-    drawProjectiles(ctx, G);
-    drawDino(ctx, G.p1, G.time);
-    drawDino(ctx, G.p2, G.time);
-    drawParticles(ctx, G);
-    drawHUD(ctx, G, W);
-    if (G.banner && G.phase !== 'fight') {
-      const sub = G.phase === 'intro' ? (G.round === 1 ? 'First to 2 rounds wins!' : '') : null;
-      drawBanner(ctx, G.banner, sub, W, H);
-    } else if (G.phase === 'fight' && G.bannerT < 0.7 && G.banner === 'FIGHT!') {
-      drawBanner(ctx, 'FIGHT!', null, W, H);
-    }
-    if (G.screen === 'match') {
-      drawMatchEnd(ctx, G, W, H);
-    }
-  }
-  ctx.restore();
-}
+// ---- boot ----
 
-// Fixed-step loop at 60 Hz.
-let last = performance.now();
-let acc = 0;
-function loop(now) {
-  const dt = Math.min(0.1, (now - last) / 1000);
-  last = now;
-  acc += dt;
-  const step = 1 / 60;
-  let n = 0;
-  while (acc >= step && n < 5) {
-    update(step);
-    acc -= step;
-    n++;
+(function boot() {
+  const { p1, p2, timer, cpu } = readParams();
+  match.timer = timer;
+  match.timeLeft = timer;
+  if (p1 && p2) {
+    startMatch(p1, p2, cpu);
   }
-  render();
-  requestAnimationFrame(loop);
-}
-
-// URL params can skip the select screen for a quick fight.
-// ?cpu=1 also makes P2 the CPU (no select screen at all).
-if (cpuParam) G.select.cpuP2 = true;
-if (params.get('p1') || params.get('p2') || cpuParam) {
-  const i1 = CHARACTERS.findIndex((c) => c.id === params.get('p1'));
-  const i2 = CHARACTERS.findIndex((c) => c.id === params.get('p2'));
-  G.select.p1 = i1 >= 0 ? i1 : 0;
-  G.select.p2 = i2 >= 0 ? i2 : 1;
-  startMatch();
-}
-// Debug hook for automated play-tests (read-only state, no network).
-window.__dino = G;
-window.addEventListener('keydown', unlockAudio, { once: true });
-window.addEventListener('mousedown', unlockAudio, { once: true });
-requestAnimationFrame(loop);
+  requestAnimationFrame(frame);
+})();

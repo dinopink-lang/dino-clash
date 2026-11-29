@@ -1,512 +1,576 @@
-// render.js — everything the player sees: the dinos, the HUD, the character
-// select screen, the round banners and the match-end screen. All canvas
-// vector art drawn from code, no image files.
+// render.js — everything the player sees: the dinos, the HUD, the pick
+// screen, the round banners and the match-end screen. All canvas vector
+// art drawn from code, no image files. The arena itself is drawStage.
 
 import { CHARACTERS } from './characters.js';
 import { GROUND_Y } from './fight.js';
+import { drawStage } from './stage.js';
 
-// Tail, drawn behind the body, wagging while the dino walks.
-function drawDinoTail(ctx, c, f) {
-  ctx.fillStyle = c.dark;
-  ctx.beginPath();
-  ctx.moveTo(-34, -52);
-  ctx.quadraticCurveTo(-78, -58, -96, -30 + (f.state === 'walk' ? Math.sin(f.walkPhase) * 6 : 0));
-  ctx.quadraticCurveTo(-70, -30, -38, -34);
-  ctx.closePath();
-  ctx.fill();
+const VIEW_W = 1280;
+const VIEW_H = 720;
+const CARD_W = 250;
+const CARD_H = 350;
+const CARD_Y = 175;
+const CARD_GAP = 25;
+const CARD_X0 = (VIEW_W - (CARD_W * 4 + CARD_GAP * 3)) / 2;
+
+function roundRect(c, x, y, w, h, r) {
+  c.beginPath();
+  c.moveTo(x + r, y);
+  c.arcTo(x + w, y, x + w, y + h, r);
+  c.arcTo(x + w, y + h, x, y + h, r);
+  c.arcTo(x, y + h, x, y, r);
+  c.arcTo(x, y, x + w, y, r);
+  c.closePath();
 }
 
-// Back spikes / plates, one set per silhouette.
-function drawDinoSpikes(ctx, c) {
-  ctx.fillStyle = c.horn;
-  if (c.shape === 'spiky') {
-    for (let i = 0; i < 4; i++) {
-      const sx = -26 + i * 15;
-      const sy = -96 + i * 5;
-      ctx.beginPath();
-      ctx.moveTo(sx - 8, sy + 12);
-      ctx.lineTo(sx, sy - 12);
-      ctx.lineTo(sx + 8, sy + 12);
-      ctx.closePath();
-      ctx.fill();
-    }
-  } else if (c.shape === 'trex') {
-    for (let i = 0; i < 3; i++) {
-      const sx = -20 + i * 18;
-      ctx.beginPath();
-      ctx.moveTo(sx - 9, -88 + i * 4);
-      ctx.lineTo(sx, -104 + i * 4);
-      ctx.lineTo(sx + 9, -88 + i * 4);
-      ctx.closePath();
-      ctx.fill();
-    }
-  } else if (c.shape === 'longneck') {
-    ctx.beginPath();
-    ctx.moveTo(-30, -88);
-    ctx.lineTo(-10, -112);
-    ctx.lineTo(6, -88);
-    ctx.closePath();
-    ctx.fill();
+// Which pick card (if any) sits under a canvas point, or -1.
+export function pickCard(px, py) {
+  if (py < CARD_Y || py > CARD_Y + CARD_H) return -1;
+  for (let i = 0; i < CHARACTERS.length; i++) {
+    const x = CARD_X0 + i * (CARD_W + CARD_GAP);
+    if (px >= x && px <= x + CARD_W) return i;
+  }
+  return -1;
+}
+
+function splitTwo(text) {
+  const words = text.split(' ');
+  let first = '';
+  let second = '';
+  for (const w of words) {
+    if ((first + ' ' + w).trim().length <= 26 && !second) first = (first + ' ' + w).trim();
+    else second = (second + ' ' + w).trim();
+  }
+  return [first, second];
+}
+
+export function paint(c, m) {
+  c.save();
+  if (m.shake > 0) {
+    c.translate((Math.random() - 0.5) * m.shake, (Math.random() - 0.5) * m.shake);
+  }
+  drawStage(c, VIEW_W, VIEW_H, m.elapsed);
+  if (m.screen === 'select') paintSelect(c, m);
+  else paintFight(c, m);
+  c.restore();
+}
+
+function paintFight(c, m) {
+  paintProjectiles(c, m);
+  paintParticles(c, m);
+  paintFighter(c, m.p2, m);
+  paintFighter(c, m.p1, m);
+  paintHud(c, m);
+  paintBanner(c, m);
+}
+
+function paintParticles(c, m) {
+  for (const p of m.particles) {
+    const fade = Math.max(0, 1 - p.t / p.life);
+    c.globalAlpha = fade;
+    c.fillStyle = p.color;
+    c.beginPath();
+    c.arc(p.x, p.y, Math.max(1, p.size * fade), 0, Math.PI * 2);
+    c.fill();
+  }
+  c.globalAlpha = 1;
+}
+
+function paintProjectiles(c, m) {
+  for (const p of m.projectiles) {
+    c.save();
+    c.globalAlpha = 0.35;
+    c.fillStyle = '#ff6a00';
+    c.beginPath();
+    c.arc(p.x, p.y, p.radius + 10, 0, Math.PI * 2);
+    c.fill();
+    c.globalAlpha = 1;
+    c.fillStyle = '#ffd23d';
+    c.beginPath();
+    c.arc(p.x, p.y, p.radius * 0.55, 0, Math.PI * 2);
+    c.fill();
+    c.fillStyle = '#fff3c4';
+    c.beginPath();
+    c.arc(p.x - p.radius * 0.2, p.y - p.radius * 0.2, p.radius * 0.25, 0, Math.PI * 2);
+    c.fill();
+    c.restore();
   }
 }
 
-// Head: skull, snout, horn or crest, eye and mouth.
-function drawDinoHead(ctx, c, f, t) {
-  const headY = c.shape === 'longneck' ? -118 : -104;
-  const headX = c.shape === 'longneck' ? 22 : 18;
-  ctx.fillStyle = c.color;
-  ctx.beginPath();
-  ctx.ellipse(headX, headY, 26, 21, 0, 0, Math.PI * 2);
-  ctx.fill();
-  // Snout.
-  ctx.beginPath();
-  ctx.ellipse(headX + 20, headY + 6, 14, 10, 0, 0, Math.PI * 2);
-  ctx.fill();
-  // Horn / crest.
-  ctx.fillStyle = c.horn;
-  if (c.shape === 'round') {
-    ctx.beginPath();
-    ctx.moveTo(headX - 12, headY - 16);
-    ctx.lineTo(headX - 4, headY - 32);
-    ctx.lineTo(headX + 4, headY - 16);
-    ctx.closePath();
-    ctx.fill();
-    ctx.beginPath();
-    ctx.moveTo(headX + 8, headY - 18);
-    ctx.lineTo(headX + 16, headY - 32);
-    ctx.lineTo(headX + 22, headY - 16);
-    ctx.closePath();
-    ctx.fill();
-  } else if (c.shape === 'spiky') {
-    ctx.beginPath();
-    ctx.moveTo(headX - 16, headY - 12);
-    ctx.lineTo(headX - 2, headY - 34);
-    ctx.lineTo(headX + 12, headY - 12);
-    ctx.closePath();
-    ctx.fill();
-  }
-  // Eye.
-  const eyeY = headY - 4 + (f.state === 'hurt' ? 2 : 0);
-  ctx.fillStyle = '#fff';
-  ctx.beginPath();
-  ctx.arc(headX + 8, eyeY, 6.5, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#1c1020';
-  ctx.beginPath();
-  ctx.arc(headX + 10, eyeY, 3.2, 0, Math.PI * 2);
-  ctx.fill();
-  // Mouth.
-  ctx.strokeStyle = '#5b2333';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(headX + 12, headY + 12);
-  ctx.quadraticCurveTo(headX + 24, headY + 15, headX + 32, headY + 10);
-  ctx.stroke();
-  return { headX, headY };
+// ---- the dinos ----
+
+function paintTail(c, ch, f) {
+  const wag = f.state === 'walk' ? Math.sin(f.walkPhase) * 6 : 0;
+  c.fillStyle = ch.dark;
+  c.beginPath();
+  c.moveTo(-30, -38);
+  c.quadraticCurveTo(-68, -28, -92, -56 + wag);
+  c.quadraticCurveTo(-70, -74, -34, -58);
+  c.closePath();
+  c.fill();
 }
 
-// Front arm: extended while attacking, raised high while winning, with
-// claws out on a claw attack.
-function drawDinoArm(ctx, c, f, armReach) {
-  const attacking = f.state === 'attack' || f.state === 'special';
-  ctx.fillStyle = c.dark;
-  const armY = f.state === 'win' ? -88 : -66 + (attacking ? -4 : 0);
-  ctx.beginPath();
-  if (f.state === 'win') ctx.ellipse(26 + armReach, armY, 16, 7, -1.2, 0, Math.PI * 2);
-  else ctx.ellipse(30 + armReach, armY, 16, 7, attacking ? -0.25 : 0.5, 0, Math.PI * 2);
-  ctx.fill();
-  if (attacking && f.attack && f.attack.key === 'claw') {
-    ctx.strokeStyle = '#fff';
-    ctx.lineWidth = 3;
-    for (let i = 0; i < 3; i++) {
-      ctx.beginPath();
-      ctx.moveTo(44 + armReach, armY - 6 + i * 6);
-      ctx.lineTo(58 + armReach, armY - 8 + i * 6);
-      ctx.stroke();
-    }
+function paintSpikes(c, ch) {
+  c.fillStyle = ch.horn;
+  const count = ch.shape === 'spiky' ? 4 : ch.shape === 'trex' ? 2 : ch.shape === 'round' ? 1 : 0;
+  for (let i = 0; i < count; i++) {
+    const sx = -28 + i * 16;
+    const sy = -88 + i * 4;
+    c.beginPath();
+    c.moveTo(sx - 8, sy + 6);
+    c.lineTo(sx, sy - 12);
+    c.lineTo(sx + 8, sy + 6);
+    c.closePath();
+    c.fill();
   }
 }
 
-// Draw one dino. pose: {crouch, attack, attackKey, hurt, ko, walkPhase, blocking}
-export function drawDino(ctx, f, t) {
-  const c = f.char;
-  const x = f.x;
-  const y = f.y;
-  const dir = f.facing;
-  const bob = f.state === 'walk' ? Math.sin(f.walkPhase) * 3 : Math.sin(t * 2.4) * 1.5;
-  const hurtTilt = f.state === 'hurt' ? -0.18 * dir : 0;
-  const koTilt = f.state === 'ko' ? -1.35 * dir : 0;
+function paintLegs(c, ch, f) {
+  const swing = f.state === 'walk' ? Math.sin(f.walkPhase) * 7 : 0;
+  const tucked = !f.onGround;
+  c.fillStyle = ch.dark;
+  const h = tucked ? 10 : 20;
+  roundRect(c, -22 + swing, -h, 15, h + 2, 6);
+  c.fill();
+  roundRect(c, 8 - swing, -h, 15, h + 2, 6);
+  c.fill();
+  // Feet.
+  c.fillStyle = ch.horn;
+  c.beginPath();
+  c.ellipse(-14 + swing, -1, 11, 4, 0, 0, Math.PI * 2);
+  c.fill();
+  c.beginPath();
+  c.ellipse(16 - swing, -1, 11, 4, 0, 0, Math.PI * 2);
+  c.fill();
+}
 
-  ctx.save();
-  ctx.translate(x, y + bob);
-  // A knocked-out dino lies on the ground, not through it.
-  if (f.state === 'ko') ctx.translate(0, -36);
-  ctx.rotate(hurtTilt + koTilt);
-  ctx.scale(dir, 1);
-  if (f.flash > 0 && Math.floor(t * 24) % 2 === 0) {
-    ctx.globalAlpha = 0.55;
+function paintHead(c, ch, f) {
+  const longNeck = ch.shape === 'longneck';
+  if (longNeck) {
+    // A long neck rising from the shoulders to a small head.
+    c.strokeStyle = ch.color;
+    c.lineWidth = 20;
+    c.lineCap = 'round';
+    c.beginPath();
+    c.moveTo(6, -84);
+    c.quadraticCurveTo(18, -112, 30, -128);
+    c.stroke();
+    c.fillStyle = ch.color;
+    c.beginPath();
+    c.arc(32, -132, 17, 0, Math.PI * 2);
+    c.fill();
+    c.fillStyle = ch.belly;
+    c.beginPath();
+    c.ellipse(46, -128, 12, 8, 0, 0, Math.PI * 2);
+    c.fill();
+    c.fillStyle = '#fff';
+    c.beginPath();
+    c.arc(38, -138, 4.5, 0, Math.PI * 2);
+    c.fill();
+    c.fillStyle = '#1c1030';
+    c.beginPath();
+    c.arc(40, -138, 2.2, 0, Math.PI * 2);
+    c.fill();
+    return;
   }
-
-  const body = c.color;
-  const dark = c.dark;
-  const belly = c.belly;
-  const horn = c.horn;
-  const attacking = f.state === 'attack' || f.state === 'special';
-  const armReach = attacking && f.attack ? (f.attack.key === 'tail' ? 0 : 26) : 0;
-
-  drawDinoTail(ctx, c, f);
-  drawDinoSpikes(ctx, c);
-
-  // Legs.
-  const step = f.state === 'walk' ? Math.sin(f.walkPhase) * 10 : 0;
-  ctx.fillStyle = dark;
-  ctx.fillRect(-26 + step, -34, 14, 34);
-  ctx.fillRect(12 - step, -34, 14, 34);
-  ctx.fillStyle = '#2b1b2e';
-  ctx.fillRect(-28 + step, -6, 18, 6);
-  ctx.fillRect(10 - step, -6, 18, 6);
-
-  // Body.
-  ctx.fillStyle = body;
-  ctx.beginPath();
-  if (c.shape === 'trex') {
-    ctx.ellipse(0, -62, 42, 40, 0, 0, Math.PI * 2);
-  } else if (c.shape === 'longneck') {
-    ctx.ellipse(-4, -58, 36, 42, -0.08, 0, 0, Math.PI * 2);
+  // Head, snout and a horn on top.
+  c.fillStyle = ch.color;
+  c.beginPath();
+  c.arc(34, -96, 24, 0, Math.PI * 2);
+  c.fill();
+  c.fillStyle = ch.belly;
+  c.beginPath();
+  c.ellipse(54, -90, 16, 11, 0, 0, Math.PI * 2);
+  c.fill();
+  c.fillStyle = ch.horn;
+  c.beginPath();
+  c.moveTo(24, -116);
+  c.lineTo(32, -134);
+  c.lineTo(40, -116);
+  c.closePath();
+  c.fill();
+  if (ch.shape === 'trex') {
+    c.beginPath();
+    c.moveTo(8, -114);
+    c.lineTo(14, -128);
+    c.lineTo(20, -114);
+    c.closePath();
+    c.fill();
+  }
+  // Eye (an X when knocked out).
+  if (f.state === 'ko') {
+    c.strokeStyle = '#1c1030';
+    c.lineWidth = 2.5;
+    c.beginPath();
+    c.moveTo(38, -106);
+    c.lineTo(48, -96);
+    c.moveTo(48, -106);
+    c.lineTo(38, -96);
+    c.stroke();
   } else {
-    ctx.ellipse(0, -60, 44, 42, 0, 0, Math.PI * 2);
-  }
-  ctx.fill();
-  // Belly.
-  ctx.fillStyle = belly;
-  ctx.beginPath();
-  ctx.ellipse(12, -52, 24, 26, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  drawDinoArm(ctx, c, f, armReach);
-  drawDinoHead(ctx, c, f, t);
-
-  // Blocking shield shimmer.
-  if (f.state === 'block') {
-    ctx.strokeStyle = 'rgba(159, 216, 255, 0.85)';
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.arc(30, -62, 62, -1.1, 1.1);
-    ctx.stroke();
-  }
-  // Special aura.
-  if (f.state === 'special') {
-    ctx.strokeStyle = c.special.color;
-    ctx.lineWidth = 3;
-    ctx.globalAlpha = 0.7 + Math.sin(t * 20) * 0.3;
-    ctx.beginPath();
-    ctx.arc(0, -62, 74, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.globalAlpha = 1;
-  }
-  ctx.restore();
-
-  // Shadow.
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.30)';
-  ctx.beginPath();
-  ctx.ellipse(x, GROUND_Y + 4, 46, 7, 0, 0, Math.PI * 2);
-  ctx.fill();
-}
-
-function healthBar(ctx, x, y, w, h, frac, color, flip) {
-  ctx.fillStyle = 'rgba(10, 8, 16, 0.85)';
-  ctx.fillRect(x - 3, y - 3, w + 6, h + 6);
-  ctx.fillStyle = '#3d1620';
-  ctx.fillRect(x, y, w, h);
-  const grad = ctx.createLinearGradient(x, y, x + w, y);
-  grad.addColorStop(0, color);
-  grad.addColorStop(1, '#ffd23d');
-  ctx.fillStyle = grad;
-  const fw = Math.max(0, w * frac);
-  if (flip) ctx.fillRect(x + w - fw, y, fw, h);
-  else ctx.fillRect(x, y, fw, h);
-  // Segment ticks.
-  ctx.fillStyle = 'rgba(0,0,0,0.35)';
-  for (let i = 1; i < 10; i++) {
-    ctx.fillRect(x + (w * i) / 10, y, 2, h);
+    c.fillStyle = '#fff';
+    c.beginPath();
+    c.arc(43, -101, 5, 0, Math.PI * 2);
+    c.fill();
+    c.fillStyle = '#1c1030';
+    c.beginPath();
+    c.arc(45, -101, 2.5, 0, Math.PI * 2);
+    c.fill();
   }
 }
 
-function meterBar(ctx, x, y, w, h, frac, color, flip) {
-  ctx.fillStyle = 'rgba(10, 8, 16, 0.85)';
-  ctx.fillRect(x - 2, y - 2, w + 4, h + 4);
-  ctx.fillStyle = '#222';
-  ctx.fillRect(x, y, w, h);
-  ctx.fillStyle = color;
-  const fw = Math.max(0, w * frac);
-  if (flip) ctx.fillRect(x + w - fw, y, fw, h);
-  else ctx.fillRect(x, y, fw, h);
+function paintArms(c, ch, f) {
+  const up = f.state === 'win';
+  const tiny = ch.shape === 'trex';
+  c.fillStyle = ch.dark;
+  if (up) {
+    c.beginPath();
+    c.ellipse(16, -96, tiny ? 4 : 6, tiny ? 9 : 13, -0.5, 0, Math.PI * 2);
+    c.fill();
+    c.beginPath();
+    c.ellipse(34, -96, tiny ? 4 : 6, tiny ? 9 : 13, 0.5, 0, Math.PI * 2);
+    c.fill();
+  } else {
+    c.beginPath();
+    c.ellipse(28, -58, tiny ? 4 : 7, tiny ? 8 : 13, 0.3, 0, Math.PI * 2);
+    c.fill();
+  }
 }
 
-export function drawHUD(ctx, G, W) {
-  const p1 = G.p1;
-  const p2 = G.p2;
+function paintSpecialFx(c, ch, f, m) {
+  if (f.state !== 'special') return;
+  if (f.specialFx === 'spin') {
+    c.save();
+    c.translate(0, -55);
+    c.rotate(m.elapsed * 11);
+    c.strokeStyle = ch.special.color;
+    c.lineWidth = 7;
+    c.setLineDash([12, 9]);
+    c.beginPath();
+    c.arc(0, 0, 62, 0, Math.PI * 2);
+    c.stroke();
+    c.restore();
+  } else if (f.specialFx === 'fire') {
+    const flick = Math.sin(m.elapsed * 42) * 8;
+    c.fillStyle = '#ff6a00';
+    c.beginPath();
+    c.moveTo(56, -96);
+    c.lineTo(150 + flick, -104);
+    c.lineTo(150 + flick, -82);
+    c.closePath();
+    c.fill();
+    c.fillStyle = '#ffd23d';
+    c.beginPath();
+    c.moveTo(56, -94);
+    c.lineTo(118 + flick, -100);
+    c.lineTo(118 + flick, -86);
+    c.closePath();
+    c.fill();
+  } else if (f.specialFx === 'dash') {
+    c.strokeStyle = 'rgba(55, 200, 255, 0.8)';
+    c.lineWidth = 4;
+    for (let i = 0; i < 3; i++) {
+      const ly = -30 - i * 22;
+      c.beginPath();
+      c.moveTo(-70, ly);
+      c.lineTo(-120 - i * 12, ly);
+      c.stroke();
+    }
+  } else if (f.specialFx === 'leap') {
+    c.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+    c.lineWidth = 3;
+    for (let i = 0; i < 2; i++) {
+      c.beginPath();
+      c.moveTo(-20 - i * 16, 6 - i * 8);
+      c.lineTo(-44 - i * 16, 26 - i * 8);
+      c.stroke();
+    }
+  }
+}
+
+function paintFighter(c, f, m) {
+  const ch = f.char;
+  // Soft shadow on the ground.
+  c.fillStyle = 'rgba(0, 0, 0, 0.35)';
+  c.beginPath();
+  c.ellipse(f.x, f.y + 10, 48, 9, 0, 0, Math.PI * 2);
+  c.fill();
+
+  c.save();
+  c.translate(f.x, f.y);
+  c.scale(f.facing, 1);
+  if (f.state === 'ko') {
+    c.rotate(1.35);
+    c.translate(0, 4);
+  } else {
+    const bob = f.state === 'walk' ? Math.abs(Math.sin(f.walkPhase)) * -3 : 0;
+    c.translate(0, bob);
+    if (f.state === 'attack') {
+      const lunge = Math.sin(Math.min(1, f.stateT / 0.22) * Math.PI) * 9;
+      c.translate(lunge, 0);
+    }
+    if (f.specialFx === 'spin' && f.state === 'special') {
+      c.translate(0, -55);
+      c.rotate(f.stateT * 12);
+      c.translate(0, 55);
+    }
+  }
+  if (f.blocking || f.state === 'block') {
+    c.strokeStyle = 'rgba(159, 216, 255, 0.8)';
+    c.lineWidth = 6;
+    c.beginPath();
+    c.arc(12, -55, 64, -1.1, 1.1);
+    c.stroke();
+  }
+  paintTail(c, ch, f);
+  paintLegs(c, ch, f);
+  // Body and belly.
+  c.fillStyle = ch.color;
+  c.beginPath();
+  c.ellipse(0, -52, 46, 38, 0, 0, Math.PI * 2);
+  c.fill();
+  c.fillStyle = ch.belly;
+  c.beginPath();
+  c.ellipse(14, -44, 26, 24, 0, 0, Math.PI * 2);
+  c.fill();
+  paintSpikes(c, ch);
+  paintHead(c, ch, f);
+  paintArms(c, ch, f);
+  paintSpecialFx(c, ch, f, m);
+  // A fresh hit flashes the dino white for a blink.
+  if (f.flash > 0) {
+    c.globalAlpha = Math.min(0.7, f.flash * 5);
+    c.fillStyle = '#fff';
+    c.beginPath();
+    c.ellipse(0, -52, 46, 38, 0, 0, Math.PI * 2);
+    c.fill();
+    c.beginPath();
+    c.arc(34, -96, 24, 0, Math.PI * 2);
+    c.fill();
+    c.globalAlpha = 1;
+  }
+  // Full meter: a pulsing ring of the special's colour.
+  if (f.meter >= 100 && f.state !== 'ko') {
+    c.globalAlpha = 0.45 + 0.3 * Math.sin(m.elapsed * 6);
+    c.strokeStyle = ch.special.color;
+    c.lineWidth = 3;
+    c.beginPath();
+    c.ellipse(0, 12, 54, 10, 0, 0, Math.PI * 2);
+    c.stroke();
+    c.globalAlpha = 1;
+  }
+  c.restore();
+}
+
+// ---- the HUD ----
+
+function paintBar(c, x, y, w, h, frac, fill, mirror) {
+  c.fillStyle = 'rgba(0, 0, 0, 0.55)';
+  roundRect(c, x, y, w, h, 6);
+  c.fill();
+  const fw = Math.max(0, Math.min(1, frac)) * w;
+  if (fw > 2) {
+    c.fillStyle = fill;
+    if (mirror) c.fillRect(x + w - fw, y + 2, fw, h - 4);
+    else c.fillRect(x, y + 2, fw, h - 4);
+  }
+  c.strokeStyle = 'rgba(255, 255, 255, 0.75)';
+  c.lineWidth = 2;
+  roundRect(c, x, y, w, h, 6);
+  c.stroke();
+}
+
+function paintHud(c, m) {
+  const p1 = m.p1;
+  const p2 = m.p2;
+  // Health.
+  paintBar(c, 36, 26, 520, 26, p1.hp / p1.maxHp, p1.char.color, false);
+  paintBar(c, 724, 26, 520, 26, p2.hp / p2.maxHp, p2.char.color, true);
   // Names.
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'alphabetic';
-  ctx.font = 'bold 22px "Trebuchet MS", sans-serif';
-  ctx.fillStyle = '#fff';
-  ctx.fillText(p1.char.name, 40, 40);
-  ctx.textAlign = 'right';
-  ctx.fillText(p2.char.name, W - 40, 40);
-  // Health bars.
-  healthBar(ctx, 40, 50, 480, 26, p1.hp / p1.maxHp, p1.char.color, false);
-  healthBar(ctx, W - 520, 50, 480, 26, p2.hp / p2.maxHp, p2.char.color, true);
+  c.textAlign = 'left';
+  c.textBaseline = 'alphabetic';
+  c.font = 'bold 20px "Trebuchet MS", sans-serif';
+  c.fillStyle = '#fff';
+  c.fillText(p1.char.name, 36, 18);
+  c.textAlign = 'right';
+  c.fillText(p2.char.name, 1244, 18);
   // Round pips.
   for (let i = 0; i < 2; i++) {
-    ctx.fillStyle = i < p1.wins ? '#ffd23d' : 'rgba(255,255,255,0.25)';
-    ctx.beginPath();
-    ctx.arc(60 + i * 26, 92, 9, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = i < p2.wins ? '#ffd23d' : 'rgba(255,255,255,0.25)';
-    ctx.beginPath();
-    ctx.arc(W - 60 - i * 26, 92, 9, 0, Math.PI * 2);
-    ctx.fill();
+    c.beginPath();
+    c.arc(44 + i * 24, 84, 7, 0, Math.PI * 2);
+    c.fillStyle = i < p1.wins ? p1.char.color : 'rgba(255, 255, 255, 0.25)';
+    c.fill();
+    c.beginPath();
+    c.arc(1236 - i * 24, 84, 7, 0, Math.PI * 2);
+    c.fillStyle = i < p2.wins ? p2.char.color : 'rgba(255, 255, 255, 0.25)';
+    c.fill();
   }
-  // Timer.
-  ctx.fillStyle = 'rgba(10, 8, 16, 0.85)';
-  ctx.beginPath();
-  ctx.arc(W / 2, 64, 34, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = '#ffd23d';
-  ctx.lineWidth = 3;
-  ctx.stroke();
-  ctx.fillStyle = '#fff';
-  ctx.font = 'bold 30px "Trebuchet MS", sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText(String(Math.max(0, Math.ceil(G.timer))), W / 2, 75);
-  // Special meters.
-  ctx.font = 'bold 13px "Trebuchet MS", sans-serif';
-  ctx.textAlign = 'left';
-  ctx.fillStyle = '#ffd98a';
-  ctx.fillText('SPECIAL', 40, 122);
-  ctx.textAlign = 'right';
-  ctx.fillText('SPECIAL', W - 40, 122);
-  meterBar(ctx, 40, 128, 220, 10, p1.meter / 100, p1.char.special.color, false);
-  meterBar(ctx, W - 260, 128, 220, 10, p2.meter / 100, p2.char.special.color, true);
-  // Special names when ready.
+  // Meters.
+  paintBar(c, 36, 58, 520, 10, p1.meter / 100, p1.char.special.color, false);
+  paintBar(c, 724, 58, 520, 10, p2.meter / 100, p2.char.special.color, true);
   if (p1.meter >= 100) {
-    ctx.fillStyle = p1.char.special.color;
-    ctx.textAlign = 'left';
-    ctx.font = 'bold 14px "Trebuchet MS", sans-serif';
-    ctx.fillText('READY: ' + p1.char.special.name + ' [H]', 40, 156);
+    c.globalAlpha = 0.6 + 0.4 * Math.sin(m.elapsed * 6);
+    c.fillStyle = p1.char.special.color;
+    c.font = 'bold 13px "Trebuchet MS", sans-serif';
+    c.textAlign = 'left';
+    c.fillText('SPECIAL READY — H', 36, 82);
+    c.globalAlpha = 1;
   }
   if (p2.meter >= 100) {
-    ctx.fillStyle = p2.char.special.color;
-    ctx.textAlign = 'right';
-    ctx.fillText('READY: ' + p2.char.special.name + ' [/]', W - 40, 156);
+    c.globalAlpha = 0.6 + 0.4 * Math.sin(m.elapsed * 6);
+    c.fillStyle = p2.char.special.color;
+    c.font = 'bold 13px "Trebuchet MS", sans-serif';
+    c.textAlign = 'right';
+    c.fillText('SPECIAL READY — /', 1244, 82);
+    c.globalAlpha = 1;
   }
-  // Music mute indicator (M toggles it).
-  if (G.musicMuted) {
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
-    ctx.font = 'bold 15px "Trebuchet MS", sans-serif';
-    ctx.textAlign = 'left';
-    ctx.fillText('MUSIC OFF  [M]', 40, 700);
+  // The clock.
+  c.fillStyle = 'rgba(0, 0, 0, 0.6)';
+  roundRect(c, 600, 22, 80, 42, 8);
+  c.fill();
+  c.strokeStyle = '#ffd98a';
+  c.lineWidth = 2;
+  roundRect(c, 600, 22, 80, 42, 8);
+  c.stroke();
+  c.fillStyle = '#fff';
+  c.font = 'bold 30px "Trebuchet MS", sans-serif';
+  c.textAlign = 'center';
+  c.fillText(String(Math.ceil(m.timeLeft)), 640, 53);
+  c.fillStyle = '#ffd98a';
+  c.font = 'bold 14px "Trebuchet MS", sans-serif';
+  c.fillText('ROUND ' + m.round, 640, 82);
+}
+
+function paintBanner(c, m) {
+  if (!m.banner) return;
+  const pop = Math.min(1, m.bannerT * 5);
+  const alpha = Math.min(1, m.bannerT * 4);
+  c.save();
+  c.translate(VIEW_W / 2, 300);
+  c.scale(0.75 + 0.25 * pop, 0.75 + 0.25 * pop);
+  c.globalAlpha = alpha;
+  c.textAlign = 'center';
+  c.font = '900 84px "Trebuchet MS", sans-serif';
+  const tint =
+    m.banner === 'FIGHT!'
+      ? '#ff5a3c'
+      : m.banner === 'K.O.!'
+        ? '#ffd23d'
+        : '#ffffff';
+  c.lineWidth = 10;
+  c.strokeStyle = 'rgba(20, 5, 30, 0.9)';
+  c.strokeText(m.banner, 0, 0);
+  c.fillStyle = tint;
+  c.fillText(m.banner, 0, 0);
+  c.restore();
+  if (m.phase === 'over') {
+    c.globalAlpha = Math.min(1, m.bannerT);
+    c.fillStyle = '#ffd98a';
+    c.font = 'bold 20px "Trebuchet MS", sans-serif';
+    c.textAlign = 'center';
+    c.fillText('press F for a rematch', VIEW_W / 2, 372);
+    c.globalAlpha = 1;
   }
 }
 
-export function drawParticles(ctx, G) {
-  for (const p of G.particles) {
-    const a = 1 - p.t / p.life;
-    ctx.globalAlpha = a;
-    ctx.fillStyle = p.color;
-    if (p.kind === 'spark') {
-      ctx.save();
-      ctx.translate(p.x, p.y);
-      ctx.rotate(p.t * 9);
-      ctx.fillRect(-p.size / 2, -p.size / 2, p.size, p.size);
-      ctx.restore();
-    } else {
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, p.size * a, 0, Math.PI * 2);
-      ctx.fill();
+// ---- the pick screen ----
+
+function paintSelect(c, m) {
+  c.fillStyle = 'rgba(12, 6, 26, 0.6)';
+  c.fillRect(0, 0, VIEW_W, VIEW_H);
+  c.textAlign = 'center';
+  const titleGrad = c.createLinearGradient(340, 60, 940, 60);
+  titleGrad.addColorStop(0, '#ff7fb0');
+  titleGrad.addColorStop(1, '#ffb347');
+  c.font = '900 88px "Trebuchet MS", sans-serif';
+  c.lineWidth = 10;
+  c.strokeStyle = 'rgba(20, 5, 30, 0.9)';
+  c.strokeText('DINO CLASH', VIEW_W / 2, 118);
+  c.fillStyle = titleGrad;
+  c.fillText('DINO CLASH', VIEW_W / 2, 118);
+  c.fillStyle = '#ffd98a';
+  c.font = 'bold 20px "Trebuchet MS", sans-serif';
+  c.fillText('TWO-PLAYER FIGHTING  •  BEST OF 3  •  60 SECOND ROUNDS', VIEW_W / 2, 152);
+
+  const sel = m.sel;
+  CHARACTERS.forEach((ch, i) => {
+    const x = CARD_X0 + i * (CARD_W + CARD_GAP);
+    const y = CARD_Y;
+    c.fillStyle = 'rgba(18, 10, 32, 0.88)';
+    roundRect(c, x, y, CARD_W, CARD_H, 14);
+    c.fill();
+    c.lineWidth = sel.p1 === i || sel.p2 === i ? 4 : 2;
+    c.strokeStyle =
+      sel.p1 === i ? '#ff7fb0' : sel.p2 === i ? '#7ddc5f' : 'rgba(255, 255, 255, 0.25)';
+    roundRect(c, x, y, CARD_W, CARD_H, 14);
+    c.stroke();
+
+    // Player tags above the card.
+    if (sel.p1 === i) {
+      c.fillStyle = '#ff7fb0';
+      roundRect(c, x + 10, y - 14, sel.p1Lock ? 78 : 44, 24, 12);
+      c.fill();
+      c.fillStyle = '#1c1030';
+      c.font = 'bold 15px "Trebuchet MS", sans-serif';
+      c.fillText(sel.p1Lock ? 'P1 ✓' : 'P1', x + 10 + (sel.p1Lock ? 39 : 22), y + 3);
     }
-  }
-  ctx.globalAlpha = 1;
-}
-
-export function drawProjectiles(ctx, G) {
-  for (const p of G.projectiles) {
-    ctx.save();
-    ctx.globalAlpha = 0.9;
-    ctx.fillStyle = p.color;
-    ctx.beginPath();
-    ctx.ellipse(p.x, p.y, 34, 20, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#ffd23d';
-    ctx.beginPath();
-    ctx.ellipse(p.x, p.y, 20, 11, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-}
-
-export function drawBanner(ctx, text, sub, W, H) {
-  ctx.save();
-  ctx.textAlign = 'center';
-  ctx.shadowColor = 'rgba(0,0,0,0.6)';
-  ctx.shadowBlur = 18;
-  ctx.fillStyle = '#fff';
-  ctx.font = 'bold 84px "Trebuchet MS", sans-serif';
-  ctx.fillText(text, W / 2, H * 0.42);
-  if (sub) {
-    ctx.font = 'bold 30px "Trebuchet MS", sans-serif';
-    ctx.fillStyle = '#ffd23d';
-    ctx.fillText(sub, W / 2, H * 0.42 + 52);
-  }
-  ctx.restore();
-}
-
-function wrapText(ctx, text, cx, y, maxW, lh) {
-  const words = text.split(' ');
-  let line = '';
-  let yy = y;
-  for (const w of words) {
-    const test = line ? line + ' ' + w : w;
-    if (ctx.measureText(test).width > maxW && line) {
-      ctx.fillText(line, cx, yy);
-      line = w;
-      yy += lh;
-    } else {
-      line = test;
+    if (sel.p2 === i) {
+      const label = m.cpu ? 'CPU' : sel.p2Lock ? 'P2 ✓' : 'P2';
+      const w = m.cpu ? 52 : sel.p2Lock ? 78 : 44;
+      c.fillStyle = '#7ddc5f';
+      roundRect(c, x + CARD_W - 10 - w, y - 14, w, 24, 12);
+      c.fill();
+      c.fillStyle = '#1c1030';
+      c.font = 'bold 15px "Trebuchet MS", sans-serif';
+      c.fillText(label, x + CARD_W - 10 - w / 2, y + 3);
     }
-  }
-  if (line) ctx.fillText(line, cx, yy);
-}
 
-// One character card on the select screen: frame, mini dino, name,
-// title, special — then the lock markers and cursors on top.
-function drawCard(ctx, G, c, i, cx, cy, cardW, cardH, t) {
-  const hover = G.mouse.x >= cx && G.mouse.x <= cx + cardW && G.mouse.y >= cy && G.mouse.y <= cy + cardH;
-  ctx.fillStyle = hover ? 'rgba(255,255,255,0.16)' : 'rgba(12, 8, 20, 0.72)';
-  ctx.fillRect(cx, cy, cardW, cardH);
-  ctx.strokeStyle = c.color;
-  ctx.lineWidth = 3;
-  ctx.strokeRect(cx, cy, cardW, cardH);
-  // Mini dino preview.
-  const fake = { char: c, x: cx + cardW / 2, y: cy + 235, facing: 1, state: 'idle', walkPhase: 0, onGround: true, flash: 0, attack: null };
-  drawDino(ctx, fake, t + i);
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#fff';
-  ctx.font = 'bold 30px "Trebuchet MS", sans-serif';
-  ctx.fillText(c.name, cx + cardW / 2, cy + 46);
-  ctx.fillStyle = c.color;
-  ctx.font = 'bold 16px "Trebuchet MS", sans-serif';
-  ctx.fillText(c.title, cx + cardW / 2, cy + 72);
-  // Special name + description hide once the card is locked, so they
-  // never collide with the LOCKED markers at the card's foot.
-  if (G.select.p1 !== i && G.select.p2 !== i) {
-    ctx.fillStyle = '#ffd98a';
-    ctx.font = '15px "Trebuchet MS", sans-serif';
-    ctx.fillText(c.special.name, cx + cardW / 2, cy + 282);
-    ctx.fillStyle = '#ddd';
-    ctx.font = '13px "Trebuchet MS", sans-serif';
-    wrapText(ctx, c.special.desc, cx + cardW / 2, cy + 302, cardW - 20, 16);
-  }
-  // Lock markers.
-  if (G.select.p1 === i) {
-    ctx.fillStyle = '#ff7fb0';
-    ctx.font = 'bold 20px "Trebuchet MS", sans-serif';
-    ctx.fillText('◀ P1 LOCKED', cx + cardW / 2, cy + cardH - 12);
-    ctx.strokeStyle = '#ff7fb0';
-    ctx.lineWidth = 5;
-    ctx.strokeRect(cx, cy, cardW, cardH);
-  }
-  if (G.select.p2 === i) {
-    const cpu = G.select.cpuP2;
-    ctx.fillStyle = cpu ? '#ff9f2e' : '#7ddc5f';
-    ctx.font = 'bold 20px "Trebuchet MS", sans-serif';
-    ctx.fillText(cpu ? 'CPU LOCKED' : 'P2 LOCKED ▶', cx + cardW / 2, cy + cardH - 34);
-    ctx.strokeStyle = cpu ? '#ff9f2e' : '#7ddc5f';
-    ctx.lineWidth = 5;
-    ctx.strokeRect(cx + 4, cy + 4, cardW - 8, cardH - 8);
-  }
-  // CPU badge: P2's cursor card (or locked card) is driven by the computer.
-  if (G.select.cpuP2 && (G.select.p2Cursor === i || G.select.p2 === i)) {
-    ctx.fillStyle = '#ff9f2e';
-    ctx.fillRect(cx + cardW - 66, cy + 10, 56, 30);
-    ctx.fillStyle = '#1c1020';
-    ctx.font = 'bold 19px "Trebuchet MS", sans-serif';
-    ctx.fillText('CPU', cx + cardW - 38, cy + 32);
-  }
-  // Cursors.
-  if (G.select.p1Cursor === i && G.select.p1 === null) {
-    ctx.strokeStyle = '#ff7fb0';
-    ctx.lineWidth = 4;
-    ctx.setLineDash([10, 6]);
-    ctx.strokeRect(cx + 6, cy + 6, cardW - 12, cardH - 12);
-    ctx.setLineDash([]);
-  }
-  if (G.select.p2Cursor === i && G.select.p2 === null) {
-    ctx.strokeStyle = G.select.cpuP2 ? '#ff9f2e' : '#7ddc5f';
-    ctx.lineWidth = 4;
-    ctx.setLineDash([10, 6]);
-    ctx.strokeRect(cx + 12, cy + 12, cardW - 24, cardH - 24);
-    ctx.setLineDash([]);
-  }
-}
+    c.fillStyle = ch.color;
+    c.font = 'bold 30px "Trebuchet MS", sans-serif';
+    c.fillText(ch.name, x + CARD_W / 2, y + 38);
+    c.fillStyle = '#cfd2ff';
+    c.font = '16px "Trebuchet MS", sans-serif';
+    c.fillText(ch.title, x + CARD_W / 2, y + 62);
 
-export function drawSelect(ctx, G, W, H, t) {
-  ctx.fillStyle = 'rgba(20, 10, 30, 0.55)';
-  ctx.fillRect(0, 0, W, H);
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#fff';
-  ctx.font = 'bold 76px "Trebuchet MS", sans-serif';
-  ctx.shadowColor = 'rgba(0,0,0,0.6)';
-  ctx.shadowBlur = 16;
-  ctx.fillText('DINO CLASH', W / 2, 118);
-  ctx.shadowBlur = 0;
-  ctx.font = 'bold 22px "Trebuchet MS", sans-serif';
-  ctx.fillStyle = '#ffd98a';
-  ctx.fillText('Pick your dino — two players, one volcano', W / 2, 152);
+    const dummy = {
+      char: ch,
+      x: x + CARD_W / 2,
+      y: y + 250,
+      vx: 0,
+      vy: 0,
+      facing: 1,
+      hp: 100,
+      maxHp: 100,
+      meter: 0,
+      state: 'idle',
+      stateT: 0,
+      attack: null,
+      attackHit: false,
+      blocking: false,
+      onGround: true,
+      wins: 0,
+      walkPhase: 0,
+      flash: 0,
+      dashVx: 0,
+      specialFx: null,
+    };
+    paintFighter(c, dummy, m);
 
-  const cardW = 250;
-  const cardH = 330;
-  const gap = 28;
-  const totalW = cardW * 4 + gap * 3;
-  const x0 = (W - totalW) / 2;
-  const y0 = 190;
-  CHARACTERS.forEach((c, i) => {
-    drawCard(ctx, G, c, i, x0 + i * (cardW + gap), y0, cardW, cardH, t);
+    c.fillStyle = ch.special.color;
+    c.font = 'bold 16px "Trebuchet MS", sans-serif';
+    c.fillText(ch.special.name, x + CARD_W / 2, y + 292);
+    const [line1, line2] = splitTwo(ch.special.desc);
+    c.fillStyle = '#e8e4f5';
+    c.font = '13px "Trebuchet MS", sans-serif';
+    c.fillText(line1, x + CARD_W / 2, y + 314);
+    if (line2) c.fillText(line2, x + CARD_W / 2, y + 332);
   });
 
-  ctx.fillStyle = '#fff';
-  ctx.font = 'bold 20px "Trebuchet MS", sans-serif';
-  ctx.fillText('P1:  A / D to move  •  F to lock in        P2:  ← / → to move  •  , to lock in        C: P2 is CPU', W / 2, 566);
-  ctx.fillStyle = '#ffd98a';
-  ctx.font = '18px "Trebuchet MS", sans-serif';
-  ctx.fillText('or click a card — first click is P1, second is P2.  Fight: WASD + F G H  vs  Arrows + , . /', W / 2, 596);
-  if (G.select.p1 !== null && G.select.p2 !== null) {
-    ctx.fillStyle = '#ffd23d';
-    ctx.font = 'bold 30px "Trebuchet MS", sans-serif';
-    ctx.fillText('Both locked — press ENTER to FIGHT!', W / 2, 648);
-  } else if (G.select.cpuP2 && G.select.p1 !== null) {
-    ctx.fillStyle = '#ffd23d';
-    ctx.font = 'bold 30px "Trebuchet MS", sans-serif';
-    ctx.fillText('P1 locked — press ENTER to fight the CPU!', W / 2, 648);
-  }
-}
-
-export function drawMatchEnd(ctx, G, W, H) {
-  ctx.fillStyle = 'rgba(20, 10, 30, 0.6)';
-  ctx.fillRect(0, 0, W, H);
-  const w = G.matchWinner;
-  ctx.textAlign = 'center';
-  ctx.fillStyle = w.char.color;
-  ctx.font = 'bold 84px "Trebuchet MS", sans-serif';
-  ctx.shadowColor = 'rgba(0,0,0,0.6)';
-  ctx.shadowBlur = 18;
-  ctx.fillText(w.char.name + ' WINS!', W / 2, H * 0.4);
-  ctx.shadowBlur = 0;
-  ctx.fillStyle = '#fff';
-  ctx.font = 'bold 28px "Trebuchet MS", sans-serif';
-  ctx.fillText(w.char.name + ' takes the volcano — ' + w.wins + ' rounds to ' + (w === G.p1 ? G.p2.wins : G.p1.wins), W / 2, H * 0.4 + 52);
-  ctx.fillStyle = '#ffd98a';
-  ctx.font = '22px "Trebuchet MS", sans-serif';
-  ctx.fillText('Press ENTER for a rematch  •  Press ESC to pick new dinos', W / 2, H * 0.4 + 110);
+  c.fillStyle = '#ffd98a';
+  c.font = '17px "Trebuchet MS", sans-serif';
+  c.fillText('P1: A/D choose  •  F lock      P2: ←/→ choose  •  , lock      C: CPU foe      M: mute', VIEW_W / 2, 600);
+  c.fillStyle = '#ffffff';
+  c.font = '15px "Trebuchet MS", sans-serif';
+  c.fillText('Click a card to lock it  •  First to 2 rounds takes the volcano!', VIEW_W / 2, 628);
 }
