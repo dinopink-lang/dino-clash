@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dino Clash — Two-Player Fighting Game</title>
+<style>
+  /* Page frame: dark volcano dusk around a 16:9 canvas. */
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #160a24;
+    height: 100%;
+    overflow: hidden;
+    font-family: "Trebuchet MS", sans-serif;
+  }
+  #wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    height: 100%;
+  }
+  canvas {
+    width: min(1280px, 100vw);
+    height: auto;
+    max-height: calc(100vh - 64px);
+    aspect-ratio: 16 / 9;
+    background: #2b1b4d;
+    border-radius: 10px;
+    box-shadow: 0 0 40px rgba(255, 127, 176, 0.35);
+  }
+  /* Control reminder under the canvas. */
+  #help {
+    color: #ffd98a;
+    font-size: 14px;
+    margin-top: 10px;
+    text-align: center;
+    line-height: 1.5;
+  }
+  #help b { color: #fff; }
+  #help .p1 { color: #ff7fb0; }
+  #help .p2 { color: #7ddc5f; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="game" width="1280" height="720"></canvas>
+  <div id="help">
+    <span class="p1"><b>P1:</b> A/D move &nbsp; W jump &nbsp; S block &nbsp; F claw &nbsp; G tail &nbsp; H special</span>
+    &nbsp;&nbsp;•&nbsp;&nbsp;
+    <span class="p2"><b>P2:</b> ←/→ move &nbsp; ↑ jump &nbsp; ↓ block &nbsp; , claw &nbsp; . tail &nbsp; / special</span><br>
+    Pick your dinos, fight best of 3 rounds, 60 seconds a round. First to 2 rounds takes the volcano!
+  </div>
+</div>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
