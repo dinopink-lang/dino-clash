@@ -219,12 +219,22 @@ export function updateFighter(f, foe, keys, dt, G) {
       f.vx = f.dashVx;
       if (t > 0.1 && t < 0.35) spawnDust(G, f.x, f.y, 1);
     } else if (f.char.special.id === 'meteor' && f.state === 'special' && f.specialFx === 'leap') {
-      // Slam: when we land, the shockwave hits.
+      // Slam: when we land, the shockwave hits. The leap carries Meni
+      // 150+ px into the air through the whole active window, so the
+      // normal vertical hit check can never connect mid-leap — the slam
+      // itself is the hit, and it lands on the ground.
       if (f.onGround && t > 0.25) {
         f.specialFx = 'slam';
         G.shake = 9;
         spawnDust(G, f.x, f.y, 12);
         sfx.hit(true);
+        if (!f.attackHit && foe.state !== 'ko'
+          && Math.abs(foe.x - f.x) <= a.range + 90
+          && Math.abs(foe.y - f.y) < 140) {
+          f.attackHit = true;
+          const raw = Math.round(a.damage * f.char.power);
+          dealDamage(f, foe, G, raw, a.knock, a.hitstop, true);
+        }
       }
     } else {
       f.vx = 0;
